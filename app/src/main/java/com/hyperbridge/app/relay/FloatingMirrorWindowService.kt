@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
@@ -30,6 +31,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
+/**
+ * Floating mirror window service supporting Android 10 (API 29) and above,
+ * including foreground service types, overlay permission checks, and lifecycle cleanup.
+ */
 class FloatingMirrorWindowService : Service() {
 
     companion object {
@@ -61,13 +66,14 @@ class FloatingMirrorWindowService : Service() {
         super.onCreate()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         createChannel()
-        startForeground(NOTIFICATION_ID, buildNotification("Home screen+ relay ready"))
+        startForegroundCompat("Home screen+ relay ready")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_CLOSE -> {
                 removeWindow()
+                stopForegroundCompat()
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -78,7 +84,7 @@ class FloatingMirrorWindowService : Service() {
                 if (peerIp.isNotBlank()) {
                     MirrorSessionStore.onConnected(peerName, peerIp, transport)
                 }
-                if (canDrawOverlays()) {
+                if (canDrawOverlayCompat()) {
                     ensureWindow()
                     observeSession()
                 }
@@ -87,20 +93,18 @@ class FloatingMirrorWindowService : Service() {
         return START_STICKY
     }
 
-    private fun canDrawOverlays(): Boolean =
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
+    private fun canDrawOverlayCompat(): Boolean {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
+    }
 
     private fun ensureWindow() {
         if (floatingRoot != null) return
-
         val wm = windowManager ?: return
+
         val params = WindowManager.LayoutParams(
             dp(260),
             dp(420),
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            else
-                @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE,
+            overlayWindowType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
@@ -156,6 +160,7 @@ class FloatingMirrorWindowService : Service() {
             textSize = 10f
             setOnClickListener {
                 removeWindow()
+                stopForegroundCompat()
                 stopSelf()
             }
         }
@@ -229,6 +234,15 @@ class FloatingMirrorWindowService : Service() {
         statusView = status
     }
 
+    private fun overlayWindowType(): Int {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+    }
+
     private fun cycleSize() {
         val params = layoutParams ?: return
         val root = floatingRoot ?: return
@@ -246,7 +260,7 @@ class FloatingMirrorWindowService : Service() {
         collectJob = scope.launch {
             MirrorSessionStore.state.collectLatest { state ->
                 val label = if (state.peerName.isNotBlank()) state.peerName else "Home screen+"
-                val ping = state.latencyMs?.let { " • ${it}ms" }.orEmpty()
+                val ping = state.latencyMs?.let { " · ${it}ms" }.orEmpty()
                 titleView?.text = "$label$ping"
 
                 val bmp = state.latestFrame
@@ -259,7 +273,7 @@ class FloatingMirrorWindowService : Service() {
                     statusView?.text = when {
                         state.lastError != null -> state.lastError
                         state.isReconnecting -> "Pairing with ${state.peerIp}…"
-                        state.isConnected -> "Connected (${state.transport}) • Waiting for first frame"
+                        state.isConnected -> "Connected (${state.transport}) · Waiting for first frame"
                         else -> "Idle"
                     }
                 }
@@ -269,6 +283,7 @@ class FloatingMirrorWindowService : Service() {
 
     private fun removeWindow() {
         collectJob?.cancel()
+        collectJob = null
         floatingRoot?.let { view ->
             runCatching { windowManager?.removeView(view) }
         }
@@ -277,6 +292,28 @@ class FloatingMirrorWindowService : Service() {
         frameView = null
         titleView = null
         statusView = null
+    }
+
+    private fun startForegroundCompat(text: String) {
+        val notification = buildNotification(text)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun stopForegroundCompat() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
     }
 
     private fun createChannel() {
