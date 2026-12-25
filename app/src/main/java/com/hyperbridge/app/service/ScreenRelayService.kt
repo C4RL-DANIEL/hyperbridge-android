@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.MediaCodec
@@ -12,6 +13,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 
@@ -31,10 +33,23 @@ class ScreenRelayService : Service() {
             .setSmallIcon(android.R.drawable.ic_menu_share)
             .build()
 
-        startForeground(101, notif)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                notif,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notif)
+        }
 
         val code = intent?.getIntExtra(EXTRA_RESULT_CODE, -1) ?: -1
-        val data: Intent? = intent?.getParcelableExtra(EXTRA_RESULT_DATA)
+        @Suppress("DEPRECATION")
+        val data: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent?.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+        } else {
+            intent?.getParcelableExtra(EXTRA_RESULT_DATA)
+        }
         if (code != -1 && data != null && projection == null) {
             val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             val mp = mgr.getMediaProjection(code, data)
@@ -81,22 +96,31 @@ class ScreenRelayService : Service() {
         } catch (_: Exception) {
         }
         encoder = null
-        projection?.stop()
+        try {
+            projection?.stop()
+        } catch (_: Exception) {
+        }
         projection = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        }
         super.onDestroy()
     }
 
     private fun createChannel() {
-        val mgr = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        val ch = NotificationChannel(
-            CHANNEL_ID,
-            "HyperBridge Relay",
-            NotificationManager.IMPORTANCE_LOW
-        )
-        mgr.createNotificationChannel(ch)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val mgr = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+            val ch = NotificationChannel(
+                CHANNEL_ID,
+                "HyperBridge Relay",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            mgr.createNotificationChannel(ch)
+        }
     }
 
     companion object {
+        const val NOTIFICATION_ID = 101
         const val CHANNEL_ID = "hyperbridge_relay"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
