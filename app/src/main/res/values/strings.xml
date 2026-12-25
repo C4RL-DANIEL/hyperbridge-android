@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">HyperBridge</string>
+    <string name="accessibility_service_description">Allows HyperBridge to execute user-approved gestures and global navigation actions for simulated remote control.</string>
+</resources>
