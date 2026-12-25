@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -34,12 +35,22 @@ class OverlayHandshakeService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_DISMISS) {
             removeOverlay()
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
 
         ensureChannel()
-        startForeground(NOTIFICATION_ID, buildNotification())
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)) {
             val peerName = intent?.getStringExtra(EXTRA_PEER_NAME) ?: "Redmi Pad 2 Pro"
@@ -91,18 +102,24 @@ class OverlayHandshakeService : Service() {
 
         val acceptBtn = Button(this).apply {
             text = "Accept"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = 16
+            }
             setOnClickListener {
                 PairingStore(this@OverlayHandshakeService).pinPeer(
                     PairedPeer(fingerprint = fingerprint, displayName = peerName, lastSeenIp = peerIp)
                 )
                 removeOverlay()
+                stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
         }
         val rejectBtn = Button(this).apply {
             text = "Reject"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
                 removeOverlay()
+                stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
         }
@@ -137,6 +154,8 @@ class OverlayHandshakeService : Service() {
             wm.addView(container, params)
         } catch (_: Exception) {
             overlayView = null
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
         }
     }
 
