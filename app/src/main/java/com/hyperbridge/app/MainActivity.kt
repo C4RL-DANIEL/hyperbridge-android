@@ -9,7 +9,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
-import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -26,7 +25,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.*
+import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.TabletMac
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -43,6 +44,9 @@ import com.hyperbridge.app.network.WifiDirectHandshake
 import com.hyperbridge.app.service.OverlayHandshakeService
 import com.hyperbridge.app.service.RemoteControlAccessibilityService
 import com.hyperbridge.app.service.ScreenRelayService
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.util.Collections
 
 class MainActivity : ComponentActivity() {
 
@@ -63,7 +67,7 @@ class MainActivity : ComponentActivity() {
                 putExtra(ScreenRelayService.EXTRA_RESULT_CODE, result.resultCode)
                 putExtra(ScreenRelayService.EXTRA_RESULT_DATA, result.data)
             }
-            startForegroundService(intent)
+            startForegroundServiceSafe(intent)
             Toast.makeText(this, "Home screen+ relay started", Toast.LENGTH_SHORT).show()
         }
     }
@@ -220,7 +224,15 @@ class MainActivity : ComponentActivity() {
             putExtra(OverlayHandshakeService.EXTRA_TRANSPORT, transport)
             putExtra(OverlayHandshakeService.EXTRA_FINGERPRINT, peerIp)
         }
-        startForegroundService(intent)
+        startForegroundServiceSafe(intent)
+    }
+
+    private fun startForegroundServiceSafe(intent: Intent) {
+        try {
+            ContextCompat.startForegroundService(this, intent)
+        } catch (ex: Exception) {
+            Toast.makeText(this, "Relay start failed: ${ex.message}", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun canDrawOverlays(): Boolean =
@@ -232,15 +244,24 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun getLocalIpAddress(): String {
-        val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-        val ip = wm.connectionInfo?.ipAddress ?: 0
-        if (ip == 0) return "0.0.0.0"
-        return listOf(
-            ip and 0xff,
-            (ip shr 8) and 0xff,
-            (ip shr 16) and 0xff,
-            (ip shr 24) and 0xff
-        ).joinToString(".")
+        return try {
+            val interfaces = Collections.list(NetworkInterface.getNetworkInterfaces())
+            for (intf in interfaces) {
+                if (!intf.isUp || intf.isLoopback) continue
+                val addrs = Collections.list(intf.inetAddresses)
+                for (addr in addrs) {
+                    if (!addr.isLoopbackAddress && addr is Inet4Address) {
+                        val host = addr.hostAddress
+                        if (!host.isNullOrBlank() && !host.startsWith("127.")) {
+                            return host
+                        }
+                    }
+                }
+            }
+            "0.0.0.0"
+        } catch (_: Exception) {
+            "0.0.0.0"
+        }
     }
 }
 
@@ -268,10 +289,10 @@ private fun HyperBridgeSheet(
     val labelMuted = Color(0xFF9E9EA6)
 
     var tabIndex by remember { mutableIntStateOf(1) }
-    var interconnectEnabled by remember { mutableStateOf(true) }
+    var interconnectivityEnabled by remember { mutableStateOf(true) }
     var homeScreenPlus by remember { mutableStateOf(false) }
     var clipboardSync by remember { mutableStateOf(true) }
-    var peerIp by remember { mutableStateOf("192.168.49.8") }
+    var peerIp by remember { mutableStateOf(if (localIp != "0.0.0.0") localIp else "192.168.1.1") }
     var statusLabel by remember { mutableStateOf("LAN $localIp") }
 
     Column(
@@ -319,10 +340,7 @@ private fun HyperBridgeSheet(
                     .padding(24.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Box(
                         modifier = Modifier
                             .size(92.dp)
@@ -357,7 +375,7 @@ private fun HyperBridgeSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { interconnectEnabled = !interconnectEnabled }
+                        .clickable { interconnectivityEnabled = !interconnectivityEnabled }
                         .padding(horizontal = 18.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -367,8 +385,8 @@ private fun HyperBridgeSheet(
                         Text(discoveryStatus, color = labelMuted, style = MaterialTheme.typography.bodySmall)
                     }
                     Switch(
-                        checked = interconnectEnabled,
-                        onCheckedChange = { interconnectEnabled = it },
+                        checked = interconnectivityEnabled,
+                        onCheckedChange = { interconnectivityEnabled = it },
                         colors = SwitchDefaults.colors(checkedTrackColor = activeBlue)
                     )
                 }
