@@ -18,8 +18,11 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import com.hyperbridge.app.network.PairedPeer
 import com.hyperbridge.app.network.PairingStore
+import com.hyperbridge.app.relay.FloatingMirrorWindowService
+import com.hyperbridge.app.relay.MirrorSessionStore
 
 /**
  * Floating overlay handshake card (SYSTEM_ALERT_WINDOW) that replaces
@@ -49,6 +52,7 @@ class OverlayHandshakeService : Service() {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
             )
         } else {
+            @Suppress("DEPRECATION")
             startForeground(NOTIFICATION_ID, notification)
         }
 
@@ -89,6 +93,7 @@ class OverlayHandshakeService : Service() {
             setTextColor(0xFFFFFFFF.toInt())
             textSize = 16f
         }
+
         val subtitle = TextView(this).apply {
             text = "SAS $sasCode · $peerIp"
             setTextColor(0xFF9E9EA6.toInt())
@@ -109,11 +114,20 @@ class OverlayHandshakeService : Service() {
                 PairingStore(this@OverlayHandshakeService).pinPeer(
                     PairedPeer(fingerprint = fingerprint, displayName = peerName, lastSeenIp = peerIp)
                 )
+                MirrorSessionStore.onConnected(peerName, peerIp, transport)
+                val mirrorIntent = Intent(this@OverlayHandshakeService, FloatingMirrorWindowService::class.java).apply {
+                    action = FloatingMirrorWindowService.ACTION_OPEN
+                    putExtra(FloatingMirrorWindowService.EXTRA_PEER_NAME, peerName)
+                    putExtra(FloatingMirrorWindowService.EXTRA_PEER_IP, peerIp)
+                    putExtra(FloatingMirrorWindowService.EXTRA_TRANSPORT, transport)
+                }
+                ContextCompat.startForegroundService(this@OverlayHandshakeService, mirrorIntent)
                 removeOverlay()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
         }
+
         val rejectBtn = Button(this).apply {
             text = "Reject"
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
