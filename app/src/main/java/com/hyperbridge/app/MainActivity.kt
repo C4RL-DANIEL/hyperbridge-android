@@ -5,17 +5,26 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.RenderEffect
+import android.graphics.Shader
 import android.media.projection.MediaProjectionManager
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,17 +35,19 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.hyperbridge.app.network.LanSyncClient
 import com.hyperbridge.app.service.ScreenRelayService
-import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
-    private var pendingPort = 47989
+    private val syncPort = 47989
     private val syncClient = LanSyncClient()
 
     private val projectionLauncher = registerForActivityResult(
@@ -57,6 +68,14 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        syncClient.startListener(syncPort) { incomingText ->
+            runOnUiThread {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("HyperBridge Sync", incomingText))
+                Toast.makeText(this, "Synced clipboard from peer", Toast.LENGTH_SHORT).show()
+            }
+        }
+
         setContent {
             InterconnectivityApp(
                 localIp = getLocalIpAddress(),
@@ -67,13 +86,8 @@ class MainActivity : ComponentActivity() {
                 onSyncClipboard = { peerIp, onDone ->
                     val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     val text = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString() ?: ""
-                    syncClient.sendClipboard(peerIp, pendingPort, text) { ok ->
-                        runOnUiThread {
-                            if (!ok && text.isNotEmpty()) {
-                                cm.setPrimaryClip(ClipData.newPlainText("HyperBridge", text))
-                            }
-                            onDone(ok)
-                        }
+                    syncClient.sendClipboard(peerIp, syncPort, text) { ok ->
+                        runOnUiThread { onDone(ok) }
                     }
                 },
                 onOpenHotspotSettings = {
@@ -81,6 +95,11 @@ class MainActivity : ComponentActivity() {
                 }
             )
         }
+    }
+
+    override fun onDestroy() {
+        syncClient.stopListener()
+        super.onDestroy()
     }
 
     private fun requestScreenCapture() {
@@ -101,6 +120,17 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private fun Modifier.hyperBlur(radiusPx: Float): Modifier {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || radiusPx <= 0f) return this
+    return this.graphicsLayer {
+        renderEffect = RenderEffect.createBlurEffect(
+            radiusPx,
+            radiusPx,
+            Shader.TileMode.CLAMP
+        ).asComposeRenderEffect()
+    }
+}
+
 @Composable
 fun InterconnectivityApp(
     localIp: String,
@@ -109,197 +139,256 @@ fun InterconnectivityApp(
     onSyncClipboard: (String, (Boolean) -> Unit) -> Unit,
     onOpenHotspotSettings: () -> Unit
 ) {
-    val bg = Color(0xFF0A0C10)
-    val card = Color(0xFF151922)
-    val border = Color(0xFF262D3D)
-    val accent = Color(0xFF38BDF8)
-    val muted = Color(0xFF94A3B8)
+    val bgTop = Color(0xFF0B1020)
+    val bgBottom = Color(0xFF06070B)
+    val glassSurface = Color(0xCC141A29)
+    val glassBorder = Color(0x38FFFFFF)
+    val accentCyan = Color(0xFF38BDF8)
+    val accentBlue = Color(0xFF2563EB)
+    val muted = Color(0xFF9FB0C7)
 
     var peerIp by remember { mutableStateOf("192.168.1.50") }
     var mirrorActive by remember { mutableStateOf(false) }
     var pinApps by remember { mutableStateOf(false) }
     var clipboardSync by remember { mutableStateOf(true) }
     var networkSync by remember { mutableStateOf(false) }
-    var statusMsg by remember { mutableStateOf("Ready on $localIp") }
-    val scope = rememberCoroutineScope()
+    var statusMsg by remember { mutableStateOf("HyperConnect LAN ready • $localIp") }
 
-    Column(
+    val pulseScale by animateFloatAsState(
+        targetValue = if (mirrorActive) 1.04f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
+        label = "pulseScale"
+    )
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(bg)
-            .padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .background(Brush.verticalGradient(listOf(bgTop, bgBottom)))
     ) {
-        Text(
-            text = "Interconnectivity",
-            color = Color.White,
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.SemiBold
+        // Ambient HyperOS-style glowing orbs behind blurred glass cards
+        Box(
+            modifier = Modifier
+                .offset(x = (-40).dp, y = 40.dp)
+                .size(220.dp)
+                .clip(CircleShape)
+                .background(accentBlue.copy(alpha = 0.24f))
+                .hyperBlur(90f)
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .offset(x = 50.dp, y = (-70).dp)
+                .size(240.dp)
+                .clip(CircleShape)
+                .background(accentCyan.copy(alpha = 0.18f))
+                .hyperBlur(100f)
         )
 
-        Row(
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(24.dp))
-                .background(card)
-                .border(1.dp, border, RoundedCornerShape(24.dp))
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .fillMaxSize()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                text = "Interconnectivity",
+                color = Color.White,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+
+            // Frosted HyperOS Header Card
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        scaleX = pulseScale
+                        scaleY = pulseScale
+                    }
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(glassSurface)
+                    .border(1.dp, glassBorder, RoundedCornerShape(26.dp))
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(CircleShape)
+                            .background(Brush.linearGradient(listOf(accentCyan.copy(alpha = 0.25f), accentBlue.copy(alpha = 0.25f)))),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Devices, contentDescription = null, tint = accentCyan)
+                    }
+                    Column {
+                        Text("HyperBridge Peer", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        Text(statusMsg, color = muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                val dotColor by animateColorAsState(
+                    targetValue = if (mirrorActive) Color(0xFF22C55E) else accentCyan,
+                    label = "dotColor"
+                )
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(11.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF1E293B)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.Devices, contentDescription = null, tint = accent)
-                }
-                Column {
-                    Text("Cross-Device Link", color = Color.White, fontWeight = FontWeight.SemiBold)
-                    Text(statusMsg, color = muted, style = MaterialTheme.typography.bodySmall)
-                }
+                        .background(dotColor)
+                )
             }
-            Box(
-                modifier = Modifier
-                    .size(10.dp)
-                    .clip(CircleShape)
-                    .background(if (mirrorActive) Color(0xFF22C55E) else accent)
-            )
-        }
 
-        OutlinedTextField(
-            value = peerIp,
-            onValueChange = { peerIp = it },
-            label = { Text("Target Device IP (LAN / Hotspot)") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            FeatureCard(
-                title = "Home screen+",
-                subtitle = if (mirrorActive) "Streaming" else "Screen relay",
-                icon = Icons.Rounded.CastConnected,
-                active = mirrorActive,
-                accent = accent,
-                card = card,
-                border = border,
-                muted = muted,
-                modifier = Modifier.weight(1f),
-                onToggle = {
-                    mirrorActive = !mirrorActive
-                    if (mirrorActive) {
-                        onStartCapture()
-                        statusMsg = "Relay active -> $peerIp"
-                    } else {
-                        onStopCapture()
-                        statusMsg = "Relay stopped"
-                    }
-                }
+            OutlinedTextField(
+                value = peerIp,
+                onValueChange = { peerIp = it },
+                label = { Text("Target Device IP (LAN / Hotspot)") },
+                singleLine = true,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth()
             )
-            FeatureCard(
-                title = "App Pinning",
-                subtitle = "Floating window",
-                icon = Icons.Rounded.PictureInPictureAlt,
-                active = pinApps,
-                accent = accent,
-                card = card,
-                border = border,
-                muted = muted,
-                modifier = Modifier.weight(1f),
-                onToggle = {
-                    pinApps = !pinApps
-                    statusMsg = if (pinApps) "App Pinning armed" else "App Pinning off"
-                }
-            )
-        }
 
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            FeatureCard(
-                title = "Clipboard",
-                subtitle = "LAN text sync",
-                icon = Icons.Rounded.ContentPasteGo,
-                active = clipboardSync,
-                accent = accent,
-                card = card,
-                border = border,
-                muted = muted,
-                modifier = Modifier.weight(1f),
-                onToggle = {
-                    clipboardSync = !clipboardSync
-                    if (clipboardSync) {
-                        onSyncClipboard(peerIp) { ok ->
-                            statusMsg = if (ok) "Clipboard sent" else "Clipboard queued locally"
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                HyperFeatureTile(
+                    title = "Home screen+",
+                    subtitle = if (mirrorActive) "Encoder armed" else "Screen relay",
+                    icon = Icons.Rounded.CastConnected,
+                    active = mirrorActive,
+                    accent = accentCyan,
+                    surface = glassSurface,
+                    border = glassBorder,
+                    muted = muted,
+                    modifier = Modifier.weight(1f),
+                    onToggle = {
+                        mirrorActive = !mirrorActive
+                        if (mirrorActive) {
+                            onStartCapture()
+                            statusMsg = "Relay armed -> $peerIp"
+                        } else {
+                            onStopCapture()
+                            statusMsg = "Relay stopped"
                         }
                     }
-                }
-            )
-            FeatureCard(
-                title = "Network Sync",
-                subtitle = "Hotspot shortcut",
-                icon = Icons.Rounded.WifiTethering,
-                active = networkSync,
-                accent = accent,
-                card = card,
-                border = border,
-                muted = muted,
-                modifier = Modifier.weight(1f),
-                onToggle = {
-                    networkSync = !networkSync
-                    onOpenHotspotSettings()
-                }
-            )
-        }
-
-        Spacer(modifier = Modifier.weight(1f))
-
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button(
-                onClick = {
-                    mirrorActive = true
-                    onStartCapture()
-                    statusMsg = "Relay active -> $peerIp"
-                },
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("Start Mirror")
-            }
-            OutlinedButton(
-                onClick = {
-                    onSyncClipboard(peerIp) { ok ->
-                        statusMsg = if (ok) "Clipboard sent" else "Clipboard queued locally"
+                )
+                HyperFeatureTile(
+                    title = "App Pinning",
+                    subtitle = "Floating window",
+                    icon = Icons.Rounded.PictureInPictureAlt,
+                    active = pinApps,
+                    accent = accentCyan,
+                    surface = glassSurface,
+                    border = glassBorder,
+                    muted = muted,
+                    modifier = Modifier.weight(1f),
+                    onToggle = {
+                        pinApps = !pinApps
+                        statusMsg = if (pinApps) "Pinning armed" else "Pinning idle"
                     }
-                },
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("Push Clip")
+                )
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                HyperFeatureTile(
+                    title = "Clipboard",
+                    subtitle = "2-way LAN sync",
+                    icon = Icons.Rounded.ContentPasteGo,
+                    active = clipboardSync,
+                    accent = accentCyan,
+                    surface = glassSurface,
+                    border = glassBorder,
+                    muted = muted,
+                    modifier = Modifier.weight(1f),
+                    onToggle = {
+                        clipboardSync = !clipboardSync
+                        if (clipboardSync) {
+                            onSyncClipboard(peerIp) { ok ->
+                                statusMsg = if (ok) "Clip sent -> $peerIp" else "Listening on :47989"
+                            }
+                        }
+                    }
+                )
+                HyperFeatureTile(
+                    title = "Network Sync",
+                    subtitle = "Hotspot controls",
+                    icon = Icons.Rounded.WifiTethering,
+                    active = networkSync,
+                    accent = accentCyan,
+                    surface = glassSurface,
+                    border = glassBorder,
+                    muted = muted,
+                    modifier = Modifier.weight(1f),
+                    onToggle = {
+                        networkSync = !networkSync
+                        onOpenHotspotSettings()
+                    }
+                )
+            }
+
+            Spacer(modifier = Modifier.weight(1f))
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = {
+                        mirrorActive = true
+                        onStartCapture()
+                        statusMsg = "Relay armed -> $peerIp"
+                    },
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Start Mirror")
+                }
+                OutlinedButton(
+                    onClick = {
+                        onSyncClipboard(peerIp) { ok ->
+                            statusMsg = if (ok) "Clip sent -> $peerIp" else "Peer unreachable (listening)"
+                        }
+                    },
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Push Clip")
+                }
             }
         }
     }
 }
 
 @Composable
-private fun FeatureCard(
+private fun HyperFeatureTile(
     title: String,
     subtitle: String,
     icon: ImageVector,
     active: Boolean,
     accent: Color,
-    card: Color,
+    surface: Color,
     border: Color,
     muted: Color,
     modifier: Modifier = Modifier,
     onToggle: () -> Unit
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.96f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessHigh),
+        label = "tileScale"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (active) accent.copy(alpha = 0.85f) else border,
+        label = "tileBorder"
+    )
+
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(22.dp))
-            .background(card)
-            .border(1.dp, if (active) accent else border, RoundedCornerShape(22.dp))
-            .clickable(onClick = onToggle)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(RoundedCornerShape(24.dp))
+            .background(surface)
+            .border(1.dp, borderColor, RoundedCornerShape(24.dp))
+            .clickable(interactionSource = interaction, indication = null, onClick = onToggle)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
