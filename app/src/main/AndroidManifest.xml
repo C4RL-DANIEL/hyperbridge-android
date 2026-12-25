@@ -55,6 +55,15 @@
         </service>
 
         <service
+            android:name=".relay.FloatingMirrorWindowService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Floating Home screen+ mirror window for connected peers" />
+        </service>
+
+        <service
             android:name=".service.RemoteControlAccessibilityService"
             android:exported="true"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
