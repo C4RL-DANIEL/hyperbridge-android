@@ -10,7 +10,8 @@ android {
 
     defaultConfig {
         applicationId = "com.hyperbridge.app"
-        minSdk = 26
+        // Android 10 (API 29) and above
+        minSdk = 29
         targetSdk = 34
         versionCode = 2
         versionName = "1.1.0"
